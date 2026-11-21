@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+*.egg-info/
+.env
+.DS_Store
+
+# Raw third-party data and generated acquisition outputs are not committed.
+data/raw/
+data/processed/
+reports/generated/

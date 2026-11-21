@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopops"
+version = "0.1.0"
+description = "Reproducible operations testbed for reusable-packaging networks"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "LoopOps contributors" }]
+dependencies = []
+
+[project.optional-dependencies]
+routing = ["pyvrp>=0.14,<0.15"]
+data = ["pandas>=2.2,<4"]
+dev = ["pytest>=8.3,<10", "hypothesis>=6.120,<7", "ruff>=0.12,<1", "mypy>=1.15,<2"]
+
+[project.scripts]
+loopops = "loopops.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"
