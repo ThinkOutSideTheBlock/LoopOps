@@ -6,70 +6,104 @@ LoopOps is a reproducible operations testbed for reusable-packaging networks. It
 
 The software license has not yet been selected; do not describe the repository as open-source until a license is added. The project is an engineering and decision-support prototype. It is not an industrially validated digital twin and does not claim a novel optimization algorithm.
 
-## Current milestone: v0.1 — Benchmark integrity
+## Current milestone: v0.2.0 — VRPB benchmark integrity (in progress)
 
-This bootstrap currently implements only the first data-acquisition and provenance layer:
+Implemented in the current development tree:
 
-- acquire the public Dryad dataset through its documented API;
-- preserve the original metadata response and archive;
-- record retrieval time, archive SHA-256, file-level SHA-256 values, and file sizes;
-- safely extract archive members (rejecting absolute paths, parent traversal, and symlinks);
-- inspect CSV files without assuming the number of instances in advance.
+- OAuth-authenticated, per-file acquisition of the Dryad source package;
+- a download manifest containing source version information, file sizes, and SHA-256 digests;
+- resume behavior that reuses a local file only after matching the source size and SHA-256;
+- safe ZIP extraction that rejects path traversal and symbolic-link members;
+- extraction only after all three source ZIPs pass verification against the download manifest;
+- atomic publication of the extracted directory and a separate extraction manifest;
+- a strict parser for the 33 classical Toth–Vigo VRPB CSV instances;
+- an independent route validator for customer coverage, delivery/backhaul precedence, capacity, and the source objective convention;
+- a BKS workbook reader and an audit script that reconciles 33 instances and validates 32 parseable published route sets.
 
-The routing adapter and solver are deliberately not implemented yet. They depend on an inspection of the downloaded files and a documented decision about distance semantics, vehicle count, capacity, and the backhaul convention.
+The BKS workbook's `eil22_50` `BEST_Results` cell is malformed in the source workbook. LoopOps preserves that source limitation and its numeric BKS/Best fields; it does not invent or repair the route.
 
-## Requirements
+The PyVRP adapter and solver benchmark are not yet part of the completed milestone. A solver result will not be treated as independently feasible without the LoopOps validator.
+
+## Requirements and installation
 
 - Python 3.11 or newer
-- Internet access for the one-time public dataset acquisition
+- Internet access for source data acquisition
 
-Optional development tools:
-
-```bash
-python -m pip install -e '.[dev]'
-```
-
-Optional routing dependency, to be added when the adapter is ready:
+Install development and data-audit dependencies:
 
 ```bash
-python -m pip install -e '.[routing]'
+python -m pip install -e ".[dev,data]"
 ```
 
-## Acquire the source dataset
-
-From the repository root:
+Install the optional routing solver when the PyVRP adapter is ready:
 
 ```bash
-python -m pip install -e .
-loopops acquire-dryad --output data/raw
+python -m pip install -e ".[routing]"
 ```
 
-Equivalent command without installing the console script:
+## Reproducible data workflow
+
+Run commands from the repository root.
+
+### 1. Acquire the source files
 
 ```bash
-PYTHONPATH=src python -m loopops acquire-dryad --output data/raw
+python -m loopops acquire-dryad --output data/raw/dryad_6hdr7srbv_individual
 ```
 
-The acquisition command downloads the latest public version associated with DOI `10.5061/dryad.6hdr7srbv`, saves the metadata JSON and ZIP archive, extracts the archive into a separate directory, and writes a manifest. Raw downloaded data is excluded from Git by `.gitignore`.
+The command authenticates with Dryad using `DRYAD_CLIENT_ID` and `DRYAD_CLIENT_SECRET` environment variables or interactive prompts. The secret is requested without echo. Credentials and access tokens are not written to disk.
 
-## Inspect the acquired CSV data
+The command downloads the latest submitted dataset version one file at a time. Existing files are reused only when their size and SHA-256 match the current Dryad file record. Raw data and acquisition manifests are excluded from Git.
+
+### 2. Verify and extract the three ZIP archives
 
 ```bash
-loopops inspect-csvs --root data/raw/dryad_6hdr7srbv
+python -m loopops extract-dryad \
+  --input data/raw/dryad_6hdr7srbv_individual \
+  --output data/processed/dryad_6hdr7srbv
 ```
 
-This reports each CSV's relative path, row count, headers, and a small sample. It does not modify source files.
+Extraction is a separate operation. It verifies all three ZIPs against `download_manifest.json`, extracts them into distinct `vrpb`, `evrpbtw`, and `real_case` directories, and writes `extraction_manifest.json`. The destination must not already exist; the command never overwrites an existing processed-data directory. Choose a new output path for a fresh extraction.
+
+### 3. Audit the VRPB benchmark and BKS reference routes
+
+```bash
+python scripts/audit_vrpb_bks.py
+```
+
+The default audit root is `data/processed/dryad_6hdr7srbv/vrpb`. The audit checks source CSV/BKS reconciliation, the parseable BKS routes, the VRPB constraints implemented by the independent validator, and objective agreement with the workbook's `Best` column.
+
+### 4. Inspect CSV files when needed
+
+```bash
+python -m loopops inspect-csvs --root data/processed/dryad_6hdr7srbv
+```
+
+This reports CSV paths, headers, row counts, and samples without modifying source files.
+
+## Source VRPB contract
+
+The classical source CSV encodes `type = -1` for the depot, `type = 0` for linehaul deliveries, and `type = 1` for backhaul pickups. The depot row carries `Q`, `k`, `L`, and `B`; these fields are blank on customer rows. Source CSV node IDs are preserved by the parser.
+
+The workbook uses zero for its depot and zero-based customer IDs. The BKS adapter maps workbook IDs to source CSV IDs without modifying the source dataset.
+
+The audited objective convention is Euclidean distance rounded half-up on each individual arc, then summed across all routes. Do not round only the total route length.
+
+## Benchmark boundaries
+
+- The classical Toth–Vigo instances validate a freight VRP-with-backhauls routing component; they are not reusable-packaging transaction data.
+- The 60 EVRPBTW instances are a separate problem family with time windows and charging infrastructure. They must not be silently pooled with the classical instances.
+- The real dispatch case is a separate case study. Its distance and travel-time matrices must be used as supplied and not conflated with coordinate-derived distances.
+- No industrial performance or research-novelty claim is made from the current benchmark audit.
+- Synthetic reusable-asset lifecycle scenarios belong in a separate directory and must record scenario ID, seed, parameter source, and generation rule.
+
+See [`docs/data-provenance.md`](docs/data-provenance.md) before using or redistributing raw data. Raw third-party data is not included in repository releases.
 
 ## Run tests and static checks
 
 ```bash
-python -m pytest
-ruff check .
+python -m pytest -q
+ruff check src tests scripts
 mypy src
+python scripts/audit_vrpb_bks.py
 ```
-
-## Data boundary
-
-The Dryad package contains distinct datasets: classical VRP-with-backhauls instances, EVRPBTW instances, and a separate real-world dispatching case. These must remain distinct benchmark groups. They are freight-routing data, not reusable-packaging transaction or asset-event data. Synthetic lifecycle scenarios will be stored separately and labelled with scenario IDs and seeds.
-
-See [`docs/data-provenance.md`](docs/data-provenance.md) before using or redistributing raw data.
