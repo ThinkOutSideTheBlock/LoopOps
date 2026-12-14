@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import zipfile
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import pytest
 
 from loopops.data.dryad import (
     DryadAcquisitionError,
+    extract_dryad_archives,
     inspect_csv_files,
     safe_extract_zip,
 )
@@ -29,12 +32,9 @@ def test_safe_extract_zip_extracts_nested_files(tmp_path: Path) -> None:
 
     assert len(extracted) == 1
     assert (
-        extracted[0].relative_to(tmp_path / "out").as_posix()
-        == "dataset/instance.csv"
+        extracted[0].relative_to(tmp_path / "out").as_posix() == "dataset/instance.csv"
     )
-    assert extracted[0].read_text(
-        encoding="utf-8"
-    ).startswith("id,type")
+    assert extracted[0].read_text(encoding="utf-8").startswith("id,type")
 
 
 def test_safe_extract_zip_rejects_parent_traversal_before_writing(
@@ -91,12 +91,8 @@ def test_inspect_csv_files_reports_headers_and_rows(
             fieldnames=["node_id", "type", "demand"],
         )
         writer.writeheader()
-        writer.writerow(
-            {"node_id": 0, "type": -1, "demand": 0}
-        )
-        writer.writerow(
-            {"node_id": 1, "type": 0, "demand": 5}
-        )
+        writer.writerow({"node_id": 0, "type": -1, "demand": 0})
+        writer.writerow({"node_id": 1, "type": 0, "demand": 5})
 
     result = inspect_csv_files(tmp_path)
 
@@ -126,126 +122,138 @@ def test_inspect_csv_files_rejects_negative_sample_count(
         )
 
 
-class _FakeResponse:
-    def __init__(
-        self,
-        body: bytes,
-        content_type: str,
-    ) -> None:
-        self._body = body
-        self.headers = {"Content-Type": content_type}
-
-    def __enter__(self) -> _FakeResponse:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self._body
+_ARCHIVE_NAMES = (
+    "Section_3_1_BKS_dataset_and_results.zip",
+    "Section_3_2_EVRPBTW_benchmark.zip",
+    "Section_3_3_Real_case_dataset_and_results.zip",
+)
 
 
-def test_acquire_dryad_dataset_writes_archive_and_manifest(
-    tmp_path: Path,
-) -> None:
-    import io
-    import json
+def _build_verified_archive_set(input_dir: Path) -> None:
+    input_dir.mkdir(parents=True, exist_ok=True)
+    members = (
+        "Section_3_1_BKS_dataset_and_results/TV_33_instances/sample.csv",
+        "Section_3_2_EVRPBTW_benchmark/sample.csv",
+        "Section_3_3_Real_case_dataset_and_results/sample.csv",
+    )
+    file_records = []
 
-    from loopops.data.dryad import acquire_dryad_dataset
-
-    metadata_bytes = json.dumps(
-        {
-            "identifier": "10.5061/dryad.6hdr7srbv",
-            "license": "metadata-example",
-        }
-    ).encode("utf-8")
-
-    zip_buffer = io.BytesIO()
-
-    with zipfile.ZipFile(zip_buffer, "w") as archive:
-        archive.writestr(
-            "TV_33_instances/example.csv",
-            "node_id,type,demand\n0,-1,0\n",
+    for archive_name, member_name in zip(_ARCHIVE_NAMES, members, strict=True):
+        archive_path = input_dir / archive_name
+        payload = f"archive={archive_name}\n".encode()
+        with zipfile.ZipFile(
+            archive_path, "w", compression=zipfile.ZIP_DEFLATED
+        ) as archive:
+            archive.writestr(member_name, payload)
+        file_records.append(
+            {
+                "path": archive_name,
+                "bytes": archive_path.stat().st_size,
+                "sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+                "sha256_verified": True,
+            }
         )
 
-    archive_bytes = zip_buffer.getvalue()
-
-    responses = [
-        _FakeResponse(
-            metadata_bytes,
-            "application/json",
-        ),
-        _FakeResponse(
-            archive_bytes,
-            "application/zip",
-        ),
-    ]
-
-    requested_urls: list[str] = []
-
-    def fake_opener(
-        request: object,
-        timeout: int,
-    ) -> _FakeResponse:
-        requested_urls.append(
-            request.full_url  # type: ignore[attr-defined]
-        )
-        assert timeout == 60
-        return responses.pop(0)
-
-    result = acquire_dryad_dataset(
-        tmp_path / "raw",
-        opener=fake_opener,
+    manifest = {
+        "dataset_doi": "10.5061/dryad.6hdr7srbv",
+        "version": {"version_status": "submitted"},
+        "files": file_records,
+    }
+    (input_dir / "download_manifest.json").write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
     )
 
-    assert result.archive_path.name == "dryad_6hdr7srbv.zip"
+
+def test_extract_dryad_archives_verifies_sources_and_writes_manifest(
+    tmp_path: Path,
+) -> None:
+    input_dir = tmp_path / "raw"
+    output_dir = tmp_path / "processed" / "dryad"
+    _build_verified_archive_set(input_dir)
+
+    result = extract_dryad_archives(input_dir, output_dir)
+
+    assert result.output_path == output_dir.resolve()
+    assert result.extracted_file_count == 3
+    assert result.manifest_path.is_file()
     assert (
-        result.extracted_path
+        output_dir
+        / "vrpb"
+        / "Section_3_1_BKS_dataset_and_results"
         / "TV_33_instances"
-        / "example.csv"
+        / "sample.csv"
+    ).is_file()
+    assert (
+        output_dir / "evrpbtw" / "Section_3_2_EVRPBTW_benchmark" / "sample.csv"
+    ).is_file()
+    assert (
+        output_dir
+        / "real_case"
+        / "Section_3_3_Real_case_dataset_and_results"
+        / "sample.csv"
     ).is_file()
 
-    manifest = json.loads(
-        result.manifest_path.read_text(encoding="utf-8")
-    )
-
+    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    assert len(manifest["archives"]) == 3
+    assert len(manifest["files"]) == 3
     assert manifest["dataset_doi"] == "10.5061/dryad.6hdr7srbv"
-    assert len(manifest["archive"]["sha256"]) == 64
-    assert (
-        manifest["extracted_files"][0]["path"]
-        == "TV_33_instances/example.csv"
-    )
-    assert len(requested_urls) == 2
 
 
-def test_acquire_dryad_dataset_refuses_to_overwrite_by_default(
+def test_extract_dryad_archives_rejects_modified_source_archive(
     tmp_path: Path,
 ) -> None:
-    from loopops.data.dryad import (
-        DryadAcquisitionError,
-        acquire_dryad_dataset,
-    )
+    input_dir = tmp_path / "raw"
+    output_dir = tmp_path / "processed"
+    _build_verified_archive_set(input_dir)
+    with (input_dir / _ARCHIVE_NAMES[0]).open("ab") as stream:
+        stream.write(b"tampered")
 
-    output_dir = tmp_path / "raw"
+    with pytest.raises(DryadAcquisitionError, match="failed manifest verification"):
+        extract_dryad_archives(input_dir, output_dir)
+
+    assert not output_dir.exists()
+
+
+def test_extract_dryad_archives_refuses_existing_destination(
+    tmp_path: Path,
+) -> None:
+    input_dir = tmp_path / "raw"
+    output_dir = tmp_path / "processed"
+    _build_verified_archive_set(input_dir)
     output_dir.mkdir()
+    sentinel = output_dir / "keep.txt"
+    sentinel.write_text("preserve", encoding="utf-8")
 
-    (output_dir / "dryad_6hdr7srbv.zip").write_bytes(
-        b"existing"
+    with pytest.raises(DryadAcquisitionError, match="already exists"):
+        extract_dryad_archives(input_dir, output_dir)
+
+    assert sentinel.read_text(encoding="utf-8") == "preserve"
+
+
+def test_extract_dryad_archives_rejects_unsafe_zip_without_publishing_output(
+    tmp_path: Path,
+) -> None:
+    input_dir = tmp_path / "raw"
+    output_dir = tmp_path / "processed"
+    _build_verified_archive_set(input_dir)
+
+    # Replace the first archive with a traversal payload and update its manifest
+    # hash, so this test reaches ZIP path validation rather than hash validation.
+    archive_path = input_dir / _ARCHIVE_NAMES[0]
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("../outside.txt", "unsafe")
+
+    manifest_path = input_dir / "download_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    record = next(
+        item for item in manifest["files"] if item["path"] == _ARCHIVE_NAMES[0]
     )
+    record["bytes"] = archive_path.stat().st_size
+    record["sha256"] = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    def should_not_be_called(
-        request: object,
-        timeout: int,
-    ) -> _FakeResponse:
-        raise AssertionError(
-            "network must not be called when existing output is detected"
-        )
+    with pytest.raises(DryadAcquisitionError, match="path traversal"):
+        extract_dryad_archives(input_dir, output_dir)
 
-    with pytest.raises(
-        DryadAcquisitionError,
-        match="already exists",
-    ):
-        acquire_dryad_dataset(
-            output_dir,
-            opener=should_not_be_called,
-        )
+    assert not output_dir.exists()

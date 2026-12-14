@@ -13,8 +13,8 @@ dependencies = []
 
 [project.optional-dependencies]
 routing = ["pyvrp>=0.14,<0.15"]
-data = ["pandas>=2.2,<4"]
-dev = ["pytest>=8.3,<10", "hypothesis>=6.120,<7", "ruff>=0.12,<1", "mypy>=1.15,<2"]
+data = ["pandas>=2.2,<4", "openpyxl>=3.1,<4"]
+dev = ["pytest>=8.3,<10", "hypothesis>=6.120,<7", "ruff>=0.12,<1", "mypy>=1.15,<2", "types-openpyxl>=3.1.5.20261204,<4"]
 
 [project.scripts]
 loopops = "loopops.cli:main"
