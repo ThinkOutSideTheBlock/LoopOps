@@ -107,3 +107,31 @@ ruff check src tests scripts
 mypy src
 python scripts/audit_vrpb_bks.py
 ```
+
+## VRPB solver adapter and benchmark
+
+LoopOps includes a PyVRP 0.14 adapter for the 33-instance
+short-haul vehicle routing problem with backhauls (VRPB) dataset.
+
+The adapter maps linehaul demand to vehicle deliveries and backhaul
+demand to pickups. It penalises invalid linehaul/backhaul transitions
+and independently validates every returned solution using the
+LoopOps VRPB validator.
+
+Run the benchmark with:
+
+```bash
+python scripts/benchmark_pyvrp_vrpb.py --runtime 2 --seed 7
+```
+
+The benchmark report is written to:
+
+`reports/benchmarks/pyvrp-vrpb-seed7-2s.csv`
+
+Reference run: PyVRP 0.14.1, 2 seconds per instance, seed 7.
+All 33 instances produced independently validated feasible solutions.
+21 solutions matched the numeric BKS value; none were below BKS.
+This is a time-limited heuristic benchmark, not a proof of optimality.
+
+The `eil22_50` BKS route cell in the source workbook is malformed;
+its numeric BKS value remains available for objective comparison.
