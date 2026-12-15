@@ -135,3 +135,17 @@ This is a time-limited heuristic benchmark, not a proof of optimality.
 
 The `eil22_50` BKS route cell in the source workbook is malformed;
 its numeric BKS value remains available for objective comparison.
+
+## Benchmark repeatability and interpretation
+
+The committed benchmark CSVs are two observed runs using PyVRP 0.14.1,
+seed 7, and a 2-second wall-clock stopping limit per instance. Both runs
+produced independently validated feasible solutions for all 33 instances
+and matched the numeric BKS on 21 instances. Neither run produced a value
+below the numeric BKS.
+
+Because the solver stops on elapsed wall-clock time, a fixed seed does not
+guarantee bit-for-bit identical results across runs or machines. Three
+instances produced different incumbent distances between these runs.
+Treat the CSV files as recorded experimental observations, not as a
+claim of deterministic solver output or proof of optimality.
