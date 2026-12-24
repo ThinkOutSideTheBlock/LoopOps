@@ -3,12 +3,18 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  checks:
+  quality:
+    name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -19,11 +25,76 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install project and development dependencies
-        run: python -m pip install --upgrade pip && python -m pip install -e '.[dev]'
-      - name: Run tests
-        run: python -m pytest -q
+          cache: pip
+      - name: Install package and quality dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,data,routing]"
       - name: Ruff
-        run: ruff check .
+        run: ruff check src tests scripts
       - name: Mypy
-        run: mypy src
+        run: mypy src/loopops
+      - name: Tests
+        run: pytest -q
+      - name: CLI smoke test
+        run: |
+          python -m loopops --help
+          python -m loopops simulate-lifecycle \
+            --packages 8 --horizon-hours 24 --seed 7 --run-id ci-smoke \
+            --ledger "$RUNNER_TEMP/lifecycle.sqlite3" \
+            --output "$RUNNER_TEMP/lifecycle.json"
+          python -m loopops compare-scenarios \
+            --packages 8 --horizon-hours 24 --replications 2 --seed 7 \
+            --inspection-cost 1.0 --repair-cost 2.0 \
+            --output-prefix "$RUNNER_TEMP/capacity"
+          test -s "$RUNNER_TEMP/capacity-manifest.json"
+      - name: Build wheel
+        run: python -m pip wheel . --no-deps --wheel-dir dist
+      - name: Install and verify wheel
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          wheels = list(Path("dist").glob("loopops-1.0.0-*.whl"))
+          assert len(wheels) == 1, wheels
+          with ZipFile(wheels[0]) as wheel:
+              names = set(wheel.namelist())
+          required = {
+              "loopops/__init__.py",
+              "loopops/inventory/ledger.py",
+              "loopops/operations/reconciliation.py",
+              "loopops/decision/scenarios.py",
+          }
+          assert required <= names, required - names
+          print(wheels[0])
+          PY
+          python -m pip install --no-deps --target "$RUNNER_TEMP/wheel-install" dist/loopops-1.0.0-*.whl
+          cd "$RUNNER_TEMP"
+          PYTHONPATH="$RUNNER_TEMP/wheel-install" python -m loopops --help
+          PYTHONPATH="$RUNNER_TEMP/wheel-install" python - <<'PY'
+          from pathlib import Path
+          from loopops.routing.pyvrp_adapter import solve_vrpb
+          from loopops.routing.vrpb import NodeType, VRPBInstance, VRPBNode
+
+          instance = VRPBInstance(
+              name="wheel-vrpb-smoke",
+              source_path=Path("wheel-vrpb-smoke.csv"),
+              depot=VRPBNode(1, NodeType.DEPOT, 0.0, 0.0, 0),
+              customers=(
+                  VRPBNode(2, NodeType.LINEHAUL, 1.0, 0.0, 1),
+                  VRPBNode(3, NodeType.BACKHAUL, 2.0, 0.0, 1),
+              ),
+              capacity=2,
+              vehicle_limit=1,
+              linehaul_count=1,
+              backhaul_count=1,
+          )
+          result = solve_vrpb(instance, max_runtime=1.0, seed=7)
+          assert result.feasible
+          assert result.pyvrp_distance == result.validation.total_distance
+          PY
+          PYTHONPATH="$RUNNER_TEMP/wheel-install" python -m loopops simulate-lifecycle \
+            --packages 4 --horizon-hours 12 --seed 5 --run-id wheel-smoke \
+            --ledger "$RUNNER_TEMP/wheel.sqlite3" \
+            --output "$RUNNER_TEMP/wheel-run.json"

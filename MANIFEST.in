@@ -1,0 +1,7 @@
+include README.md
+include CHANGELOG.md
+include CITATION.cff
+graft docs
+graft scripts
+graft tests
+prune data

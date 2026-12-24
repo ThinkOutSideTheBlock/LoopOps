@@ -10,8 +10,16 @@ dist/
 *.egg-info/
 .env
 .DS_Store
+*:Zone.Identifier
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.coverage
+htmlcov/
 
-# Raw third-party data and generated acquisition outputs are not committed.
+# Raw third-party data and generated acquisition/runtime outputs.
 data/raw/
 data/processed/
+data/runtime/
 reports/generated/

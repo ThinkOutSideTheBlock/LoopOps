@@ -4,20 +4,39 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "loopops"
-version = "0.2.0"
-description = "Reproducible operations testbed for reusable-packaging networks"
+version = "1.0.0"
+description = "Reusable packaging operations and decision engineering lab"
 readme = "README.md"
 requires-python = ">=3.11"
-authors = [{ name = "LoopOps contributors" }]
+authors = [{ name = "Sajjad Khoshakhlagh" }]
 dependencies = []
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Manufacturing",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
 
 [project.optional-dependencies]
 routing = ["pyvrp>=0.14,<0.15"]
 data = ["pandas>=2.2,<4", "openpyxl>=3.1,<4"]
-dev = ["pytest>=8.3,<10", "hypothesis>=6.120,<7", "ruff>=0.12,<1", "mypy>=1.15,<2", "types-openpyxl>=3.1.5.20261204,<4"]
+dev = [
+    "pytest>=8.3,<10",
+    "hypothesis>=6.120,<7",
+    "ruff>=0.12,<1",
+    "mypy>=1.15,<2",
+    "types-openpyxl>=3.1.5.20261204,<4",
+]
 
 [project.scripts]
 loopops = "loopops.cli:main"
+
+[project.urls]
+Repository = "https://github.com/ThinkOutSideTheBlock/LoopOps"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -38,7 +57,6 @@ select = ["E", "F", "I", "B", "UP"]
 python_version = "3.11"
 strict = true
 mypy_path = "src"
-
 
 [[tool.mypy.overrides]]
 module = ["numpy", "numpy.*"]

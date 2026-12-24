@@ -2,150 +2,152 @@
 
 **Reusable Packaging Operations & Decision Engineering Lab**
 
-LoopOps is a reproducible operations testbed for reusable-packaging networks. It is designed to connect benchmarked delivery/backhaul routing with package-level lifecycle simulation and capacity-constrained cleaning and inventory planning.
+LoopOps is a Python package and command-line toolkit for modelling reusable-packaging operations. It combines benchmarked vehicle routing, package lifecycle event tracking, discrete-event simulation, append-only inventory accounting, and multi-replication operating-policy experiments.
 
-The software license has not yet been selected; do not describe the repository as open-source until a license is added. The project is an engineering and decision-support prototype. It is not an industrially validated digital twin and does not claim a novel optimization algorithm.
+The project is intended for reproducible engineering analysis and decision support. It is not a hosted service, an industrially validated digital twin, or a claim of a novel optimization algorithm.
 
-## Current milestone: v0.2.0 — VRPB benchmark integrity (in progress)
+## Capabilities
 
-Implemented in the current development tree:
+- **Data provenance:** verified per-file Dryad acquisition, SHA-256 manifests, guarded ZIP extraction, and reproducible source-data audits.
+- **Routing:** strict parser and independent VRPB feasibility validator, BKS workbook reader, and an optional PyVRP 0.14 adapter.
+- **Lifecycle:** explicit package state machine, append-only SQLite event ledger, and seeded discrete-event simulation of use, return, inspection, repair, cleaning, loss, and retirement.
+- **Inventory:** transactional append-only stock ledger, atomic transfers, non-negative stock enforcement, idempotent source-event posting, and reorder-point recommendations.
+- **Operations integration:** reconciliation of lifecycle package histories into available-asset stock and repair-material consumption.
+- **Decision support:** transparent lifecycle cost breakdowns and multi-seed comparisons of station-capacity policies.
 
-- OAuth-authenticated, per-file acquisition of the Dryad source package;
-- a download manifest containing source version information, file sizes, and SHA-256 digests;
-- resume behavior that reuses a local file only after matching the source size and SHA-256;
-- safe ZIP extraction that rejects path traversal and symbolic-link members;
-- extraction only after all three source ZIPs pass verification against the download manifest;
-- atomic publication of the extracted directory and a separate extraction manifest;
-- a strict parser for the 33 classical Toth–Vigo VRPB CSV instances;
-- an independent route validator for customer coverage, delivery/backhaul precedence, capacity, and the source objective convention;
-- a BKS workbook reader and an audit script that reconciles 33 instances and validates 32 parseable published route sets.
+## Installation
 
-The BKS workbook's `eil22_50` `BEST_Results` cell is malformed in the source workbook. LoopOps preserves that source limitation and its numeric BKS/Best fields; it does not invent or repair the route.
-
-The PyVRP adapter and solver benchmark are not yet part of the completed milestone. A solver result will not be treated as independently feasible without the LoopOps validator.
-
-## Requirements and installation
-
-- Python 3.11 or newer
-- Internet access for source data acquisition
-
-Install development and data-audit dependencies:
+Python 3.11 or newer is required. From the repository root:
 
 ```bash
-python -m pip install -e ".[dev,data]"
+python -m pip install -e ".[dev,data,routing]"
 ```
 
-Install the optional routing solver when the PyVRP adapter is ready:
+The `routing` extra installs PyVRP. The `data` extra installs workbook/CSV analysis dependencies. The core lifecycle, inventory, operations, and decision modules use the Python standard library.
 
-```bash
-python -m pip install -e ".[routing]"
-```
+## Command-line workflows
 
-## Reproducible data workflow
-
-Run commands from the repository root.
-
-### 1. Acquire the source files
+### Acquire, extract, and audit the reference data
 
 ```bash
 python -m loopops acquire-dryad --output data/raw/dryad_6hdr7srbv_individual
-```
-
-The command authenticates with Dryad using `DRYAD_CLIENT_ID` and `DRYAD_CLIENT_SECRET` environment variables or interactive prompts. The secret is requested without echo. Credentials and access tokens are not written to disk.
-
-The command downloads the latest submitted dataset version one file at a time. Existing files are reused only when their size and SHA-256 match the current Dryad file record. Raw data and acquisition manifests are excluded from Git.
-
-### 2. Verify and extract the three ZIP archives
-
-```bash
 python -m loopops extract-dryad \
   --input data/raw/dryad_6hdr7srbv_individual \
   --output data/processed/dryad_6hdr7srbv
-```
-
-Extraction is a separate operation. It verifies all three ZIPs against `download_manifest.json`, extracts them into distinct `vrpb`, `evrpbtw`, and `real_case` directories, and writes `extraction_manifest.json`. The destination must not already exist; the command never overwrites an existing processed-data directory. Choose a new output path for a fresh extraction.
-
-### 3. Audit the VRPB benchmark and BKS reference routes
-
-```bash
 python scripts/audit_vrpb_bks.py
 ```
 
-The default audit root is `data/processed/dryad_6hdr7srbv/vrpb`. The audit checks source CSV/BKS reconciliation, the parseable BKS routes, the VRPB constraints implemented by the independent validator, and objective agreement with the workbook's `Best` column.
+Dryad credentials are read from `DRYAD_CLIENT_ID` and `DRYAD_CLIENT_SECRET` or prompted interactively. Credentials and access tokens are not persisted. Raw source files and processed extracts are excluded from Git.
 
-### 4. Inspect CSV files when needed
-
-```bash
-python -m loopops inspect-csvs --root data/processed/dryad_6hdr7srbv
-```
-
-This reports CSV paths, headers, row counts, and samples without modifying source files.
-
-## Source VRPB contract
-
-The classical source CSV encodes `type = -1` for the depot, `type = 0` for linehaul deliveries, and `type = 1` for backhaul pickups. The depot row carries `Q`, `k`, `L`, and `B`; these fields are blank on customer rows. Source CSV node IDs are preserved by the parser.
-
-The workbook uses zero for its depot and zero-based customer IDs. The BKS adapter maps workbook IDs to source CSV IDs without modifying the source dataset.
-
-The audited objective convention is Euclidean distance rounded half-up on each individual arc, then summed across all routes. Do not round only the total route length.
-
-## Benchmark boundaries
-
-- The classical Toth–Vigo instances validate a freight VRP-with-backhauls routing component; they are not reusable-packaging transaction data.
-- The 60 EVRPBTW instances are a separate problem family with time windows and charging infrastructure. They must not be silently pooled with the classical instances.
-- The real dispatch case is a separate case study. Its distance and travel-time matrices must be used as supplied and not conflated with coordinate-derived distances.
-- No industrial performance or research-novelty claim is made from the current benchmark audit.
-- Synthetic reusable-asset lifecycle scenarios belong in a separate directory and must record scenario ID, seed, parameter source, and generation rule.
-
-See [`docs/data-provenance.md`](docs/data-provenance.md) before using or redistributing raw data. Raw third-party data is not included in repository releases.
-
-## Run tests and static checks
-
-```bash
-python -m pytest -q
-ruff check src tests scripts
-mypy src
-python scripts/audit_vrpb_bks.py
-```
-
-## VRPB solver adapter and benchmark
-
-LoopOps includes a PyVRP 0.14 adapter for the 33-instance
-short-haul vehicle routing problem with backhauls (VRPB) dataset.
-
-The adapter maps linehaul demand to vehicle deliveries and backhaul
-demand to pickups. It penalises invalid linehaul/backhaul transitions
-and independently validates every returned solution using the
-LoopOps VRPB validator.
-
-Run the benchmark with:
+### Run the VRPB solver benchmark
 
 ```bash
 python scripts/benchmark_pyvrp_vrpb.py --runtime 2 --seed 7
 ```
 
-The benchmark report is written to:
+The benchmark checks every PyVRP solution with the independent LoopOps validator. The committed CSVs are observed runs, not proof of optimality. A wall-clock stopping limit and fixed seed do not guarantee identical incumbents across machines or runs.
 
-`reports/benchmarks/pyvrp-vrpb-seed7-2s.csv`
+### Simulate package lifecycle
 
-Reference run: PyVRP 0.14.1, 2 seconds per instance, seed 7.
-All 33 instances produced independently validated feasible solutions.
-21 solutions matched the numeric BKS value; none were below BKS.
-This is a time-limited heuristic benchmark, not a proof of optimality.
+```bash
+python -m loopops simulate-lifecycle \
+  --packages 100 \
+  --horizon-hours 720 \
+  --seed 7 \
+  --ledger data/runtime/lifecycle.sqlite3 \
+  --output reports/generated/lifecycle-run.json
+```
 
-The `eil22_50` BKS route cell in the source workbook is malformed;
-its numeric BKS value remains available for objective comparison.
+The SQLite ledger is append-only. Current package states are reconstructed from recorded events.
 
-## Benchmark repeatability and interpretation
+### Compare capacity scenarios
 
-The committed benchmark CSVs are two observed runs using PyVRP 0.14.1,
-seed 7, and a 2-second wall-clock stopping limit per instance. Both runs
-produced independently validated feasible solutions for all 33 instances
-and matched the numeric BKS on 21 instances. Neither run produced a value
-below the numeric BKS.
+```bash
+python -m loopops compare-scenarios \
+  --packages 100 \
+  --horizon-hours 720 \
+  --replications 20 \
+  --seed 7 \
+  --cost-unit EUR \
+  --inspection-cost 1.0 \
+  --repair-cost 4.0 \
+  --cleaning-cost 2.0 \
+  --queue-wait-cost-per-hour 0.25 \
+  --output-prefix reports/generated/capacity-study
+```
 
-Because the solver stops on elapsed wall-clock time, a fixed seed does not
-guarantee bit-for-bit identical results across runs or machines. Three
-instances produced different incumbent distances between these runs.
-Treat the CSV files as recorded experimental observations, not as a
-claim of deterministic solver output or proof of optimality.
+This produces an aggregate summary CSV, a replication-level CSV, and a JSON manifest containing the base configuration, scenario overrides, cost rates, seed schedule, and interval method. The default experiment compares the baseline against one additional server at inspection, repair, cleaning, and all stations. Cost rates default to zero. Supply `--cost-unit` and rate values in one common unit before interpreting cost results; the chosen unit is stored in the experiment manifest. The reported throughput interval is a normal-approximation 95% interval based on the sample standard deviation and requires at least two replications; it is descriptive, not a guarantee of statistical coverage.
+
+## Python API
+
+```python
+from loopops.lifecycle import LifecycleLedger, LifecycleSimulator, SimulationConfig
+from loopops.inventory import InventoryLedger
+from loopops.operations import reconcile_lifecycle_asset_stock
+from loopops.decision import LifecycleCostRates, evaluate_lifecycle_cost
+
+config = SimulationConfig(package_count=40, horizon_hours=168, seed=7, run_id="study-001")
+with LifecycleLedger("data/runtime/lifecycle.sqlite3") as lifecycle:
+    result = LifecycleSimulator(config, lifecycle).run()
+    package_ids = [f"study-001-PKG-{index:06d}" for index in range(1, 41)]
+    with InventoryLedger("data/runtime/inventory.sqlite3") as inventory:
+        projection = reconcile_lifecycle_asset_stock(
+            lifecycle, inventory, package_ids, location_id="main-depot"
+        )
+
+cost = evaluate_lifecycle_cost(result, LifecycleCostRates())
+print(projection.matched, cost.total)
+```
+
+Repair-material reconciliation is explicit and requires a configured item balance and `RepairMaterialRule`; it records consumption after a lifecycle run and does not constrain the repair scheduler during that run.
+
+## Architecture
+
+```text
+Data acquisition and provenance
+              |
+      Routing and VRPB audit
+              |
+     Lifecycle state machine
+              |
+    Discrete-event simulation
+              |
+      Inventory event ledger
+              |
+   Operations reconciliation
+              |
+   Cost and scenario analysis
+```
+
+See:
+
+- [`docs/architecture.md`](docs/architecture.md)
+- [`docs/operations-guide.md`](docs/operations-guide.md)
+- [`docs/model-assumptions.md`](docs/model-assumptions.md)
+- [`docs/release-checklist.md`](docs/release-checklist.md)
+- [`docs/data-provenance.md`](docs/data-provenance.md)
+
+## Quality checks
+
+```bash
+ruff check src tests scripts
+mypy src/loopops
+pytest -q
+python scripts/audit_vrpb_bks.py
+```
+
+Continuous integration runs the static checks and test suite on Python 3.11, 3.12, and 3.13, then builds a wheel.
+
+## Benchmark and model boundaries
+
+The 33 classical Toth–Vigo instances evaluate a vehicle-routing-with-backhauls component. They are not reusable-packaging transaction data. The EVRPBTW benchmark and real dispatch case are separate datasets and are not pooled with the classical VRPB instances.
+
+The `eil22_50` BKS route cell is malformed in the source workbook. Its numeric BKS and Best values are retained for objective comparison; LoopOps does not fabricate a route. The documented objective convention rounds Euclidean distance half-up per arc before summing.
+
+Lifecycle and replenishment simulations rely on explicit synthetic assumptions. Their outputs are scenario evidence, not calibrated forecasts until operational data, service distributions, costs, and asset policies are validated against a real deployment.
+
+## Licensing and third-party data
+
+No software license has been selected for this repository. Public visibility does not itself grant permission to reuse or redistribute the code. Do not describe this repository as open source until an appropriate license is selected and added.
+
+Raw Dryad files are not included. The source-data reuse terms have a documented discrepancy; consult `docs/data-provenance.md` and resolve item-level rights before redistributing source data or derived materials subject to those terms.

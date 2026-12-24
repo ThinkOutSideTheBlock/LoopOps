@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use LoopOps in research or engineering work, cite this software release."
+title: "LoopOps: Reusable Packaging Operations and Decision Engineering Lab"
+version: 1.0.0
+date-released: 2026-12-24
+repository-code: "https://github.com/ThinkOutSideTheBlock/LoopOps"
+authors:
+  - family-names: Khoshakhlagh
+    given-names: Sajjad
