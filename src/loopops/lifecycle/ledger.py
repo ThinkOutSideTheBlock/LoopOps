@@ -57,6 +57,14 @@ class LifecycleLedger:
         self._initialize_schema()
 
     def _initialize_schema(self) -> None:
+        schema_version = int(
+            self._connection.execute("PRAGMA user_version").fetchone()[0]
+        )
+        if schema_version > 1:
+            raise LedgerError(
+                "lifecycle schema version "
+                f"{schema_version} is newer than supported version 1"
+            )
         self._connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS lifecycle_events (
@@ -88,6 +96,8 @@ class LifecycleLedger:
             END;
             """
         )
+        if schema_version == 0:
+            self._connection.execute("PRAGMA user_version = 1")
 
     def register_package(
         self,
@@ -270,9 +280,11 @@ class LifecycleLedger:
                         event.package_id,
                         event.sequence,
                         event.event_type,
-                        event.from_state.value
-                        if event.from_state is not None
-                        else None,
+                        (
+                            event.from_state.value
+                            if event.from_state is not None
+                            else None
+                        ),
                         event.to_state.value,
                         event.occurred_at.isoformat(),
                         event.actor,

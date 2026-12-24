@@ -33,28 +33,25 @@ _TRANSITIONS: Mapping[tuple[PackageState, LifecycleAction], PackageState] = (
             (PackageState.AVAILABLE, LifecycleAction.RETIRE): PackageState.RETIRED,
             (PackageState.IN_USE, LifecycleAction.RETURN): PackageState.RETURNED,
             (PackageState.IN_USE, LifecycleAction.REPORT_LOST): PackageState.LOST,
-            (
-                PackageState.RETURNED,
-                LifecycleAction.START_INSPECTION,
-            ): PackageState.INSPECTION,
+            (PackageState.RETURNED, LifecycleAction.START_INSPECTION): (
+                PackageState.INSPECTION
+            ),
             (
                 PackageState.INSPECTION,
                 LifecycleAction.SEND_TO_REPAIR,
             ): PackageState.REPAIR,
-            (
-                PackageState.INSPECTION,
-                LifecycleAction.SEND_TO_CLEANING,
-            ): PackageState.CLEANING,
+            (PackageState.INSPECTION, LifecycleAction.SEND_TO_CLEANING): (
+                PackageState.CLEANING
+            ),
             (PackageState.INSPECTION, LifecycleAction.RETIRE): PackageState.RETIRED,
             (
                 PackageState.REPAIR,
                 LifecycleAction.SEND_TO_CLEANING,
             ): PackageState.CLEANING,
             (PackageState.REPAIR, LifecycleAction.RETIRE): PackageState.RETIRED,
-            (
-                PackageState.CLEANING,
-                LifecycleAction.COMPLETE_CLEANING,
-            ): PackageState.AVAILABLE,
+            (PackageState.CLEANING, LifecycleAction.COMPLETE_CLEANING): (
+                PackageState.AVAILABLE
+            ),
             (PackageState.CLEANING, LifecycleAction.RETIRE): PackageState.RETIRED,
         }
     )
