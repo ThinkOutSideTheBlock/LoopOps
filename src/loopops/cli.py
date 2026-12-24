@@ -17,12 +17,13 @@ from loopops.data.dryad_downloader import (
     AcquisitionError,
     acquire,
 )
+from loopops.lifecycle.cli import add_lifecycle_subcommands, run_lifecycle_command
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="loopops",
-        description="Reproducible reusable-packaging operations testbed",
+        description="Reusable packaging operations and decision engineering lab",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -69,12 +70,16 @@ def _build_parser() -> argparse.ArgumentParser:
     inspect_parser.add_argument("--root", type=Path, required=True)
     inspect_parser.add_argument("--sample-rows", type=int, default=2)
 
+    add_lifecycle_subcommands(subparsers)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     try:
+        if args.command in {"simulate-lifecycle", "compare-scenarios"}:
+            return run_lifecycle_command(args)
+
         if args.command == "acquire-dryad":
             client_id = (
                 os.environ.get("DRYAD_CLIENT_ID") or input("Dryad Client ID: ").strip()
