@@ -97,3 +97,116 @@ def test_repair_material_shortage_does_not_post_partial_issues() -> None:
         after = len(inventory.list_events("repair-kit", "repair-shop"))
         assert after == before
         assert inventory.get_balance("repair-kit", "repair-shop").on_hand == 1
+
+def test_retirement_from_available_removes_the_package_from_stock() -> None:
+    from datetime import UTC, datetime
+
+    from loopops.lifecycle import LifecycleAction
+
+    with LifecycleLedger() as lifecycle, InventoryLedger() as inventory:
+        lifecycle.register_package(
+            "retire-ready",
+            actor="operator",
+            occurred_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        lifecycle.transition(
+            "retire-ready",
+            LifecycleAction.RETIRE,
+            actor="operator",
+            occurred_at=datetime(2026, 1, 1, 1, tzinfo=UTC),
+        )
+        result = reconcile_lifecycle_asset_stock(
+            lifecycle, inventory, ["retire-ready"], location_id="main-depot"
+        )
+        assert result.projected_available_packages == 0
+        assert result.scoped_inventory_on_hand == 0
+        assert result.inventory_on_hand == 0
+        assert result.matched is True
+        movements = inventory.list_events("reusable_package", "main-depot")
+        assert [movement.quantity_delta for movement in movements] == [1, -1]
+
+
+def test_retirement_after_checkout_does_not_issue_the_package_twice() -> None:
+    from datetime import UTC, datetime
+
+    from loopops.lifecycle import LifecycleAction
+
+    with LifecycleLedger() as lifecycle, InventoryLedger() as inventory:
+        start = datetime(2026, 1, 1, tzinfo=UTC)
+        lifecycle.register_package(
+            "retire-inspection", actor="operator", occurred_at=start
+        )
+        lifecycle.transition(
+            "retire-inspection", LifecycleAction.CHECK_OUT, actor="warehouse",
+            occurred_at=start.replace(hour=1),
+        )
+        lifecycle.transition(
+            "retire-inspection", LifecycleAction.RETURN, actor="customer",
+            occurred_at=start.replace(hour=2),
+        )
+        lifecycle.transition(
+            "retire-inspection", LifecycleAction.START_INSPECTION, actor="inspector",
+            occurred_at=start.replace(hour=3),
+        )
+        lifecycle.transition(
+            "retire-inspection", LifecycleAction.RETIRE, actor="inspector",
+            occurred_at=start.replace(hour=4),
+        )
+        result = reconcile_lifecycle_asset_stock(
+            lifecycle, inventory, ["retire-inspection"], location_id="main-depot"
+        )
+        movements = inventory.list_events("reusable_package", "main-depot")
+        assert [movement.quantity_delta for movement in movements] == [1, -1]
+        assert result.projected_available_packages == 0
+        assert result.scoped_inventory_on_hand == 0
+        assert result.matched is True
+
+
+def test_reconciliation_compares_only_the_requested_package_cohort() -> None:
+    with LifecycleLedger() as lifecycle, InventoryLedger() as inventory:
+        lifecycle.register_package("cohort-a", actor="operator")
+        first = reconcile_lifecycle_asset_stock(
+            lifecycle, inventory, ["cohort-a"], location_id="main-depot"
+        )
+        assert first.matched is True
+        inventory.receive(
+            "reusable_package",
+            "main-depot",
+            4,
+            actor="other-system",
+            source_event_id="other-cohort-receipt",
+            metadata={"package_id": "cohort-b"},
+        )
+        second = reconcile_lifecycle_asset_stock(
+            lifecycle, inventory, ["cohort-a"], location_id="main-depot"
+        )
+        assert second.inventory_on_hand == 5
+        assert second.scoped_inventory_on_hand == 1
+        assert second.projected_available_packages == 1
+        assert second.matched is True
+
+
+def test_repair_consumption_rejects_conflicting_idempotency_rule() -> None:
+    from loopops.inventory.ledger import InventoryLedgerError
+
+    with LifecycleLedger() as lifecycle, InventoryLedger() as inventory:
+        package_ids = _repair_run(lifecycle)
+        repairs = sum(
+            event.event_type == "sent_to_repair"
+            for package_id in package_ids
+            for event in lifecycle.list_events(package_id)
+        )
+        inventory.receive("repair-kit", "repair-shop", repairs * 2, actor="buyer")
+        consume_repair_materials(
+            lifecycle,
+            inventory,
+            package_ids,
+            RepairMaterialRule("repair-kit", "repair-shop", 2),
+        )
+        with pytest.raises(InventoryLedgerError, match="different movement"):
+            consume_repair_materials(
+                lifecycle,
+                inventory,
+                package_ids,
+                RepairMaterialRule("repair-kit", "repair-shop", 1),
+            )

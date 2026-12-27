@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1
+
+- Fixed available-stock reconciliation for direct retirement and made cohort-level matching explicit.
+- Enforced non-decreasing lifecycle event timestamps and recursively immutable JSON metadata.
+- Validated repair-material idempotency conflicts instead of silently skipping them.
+- Passed explicit route distance into scenario costing and corrected small-sample throughput intervals.
+- Hardened ZIP extraction against symlink destinations, duplicate/path-collision entries, special files, and decompression limits.
+- Fixed benchmark error rows retaining a stale FEASIBLE status and corrected the benchmark/documentation scope.
+- Clarified that SQLite append-only triggers are not tamper-proof/WORM storage and documented the random-stream comparison limitation.
+
 ## 1.0.0
 
 - Added a seeded package lifecycle simulation with station queues, parallel servers, horizon-aware queue metrics, and utilization reporting.

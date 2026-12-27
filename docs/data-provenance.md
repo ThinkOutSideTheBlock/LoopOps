@@ -13,10 +13,15 @@ Published on 2 July 2025. The Dryad landing page lists three downloadable files:
 3. `Section_3_3_Real_case_dataset_and_results.zip` — a separate real dispatch case,
    with a 47-customer problem and distance/time matrices.
 
-The landing-page README describes 33 Toth–Vigo instances in one section, but later
-mentions 36 instances in a different section. LoopOps therefore does not hard-code an
-expected instance count. The downloaded archive contents must be inspected and
-reported before the benchmark subset is frozen.
+The source README uses different counts in different sections (33 in the classical
+Toth–Vigo subset and 36 in a separate section). LoopOps v1.0.x deliberately freezes
+the classical benchmark scope to the folder named `TV_33_instances`: the solver
+benchmark expects 33 CSVs, while the independent BKS route audit expects 32
+parseable route sets because `eil22_50` has a malformed route cell. These are
+scope-specific expectations, not claims about the total number of instances in the
+entire Dryad deposit. Other archive families are handled separately and are not
+silently pooled into the classical VRPB benchmark. Recheck the archive inventory
+when the dataset version or selected folder changes.
 
 ## Rights and attribution
 
@@ -51,11 +56,12 @@ revisited.
 
 ## PyVRP integration boundary
 
-PyVRP's documented VRPLIB reader supports `LINEHAUL_SECTION` and
-`BACKHAUL_SECTION`. The first adapter should convert source records into an explicit
-VRPLIB representation and preserve source node IDs in a mapping. Do not assume that
-an input CSV is already a PyVRP instance, or that a solver result independently
-proves feasibility. An independent validator is required.
+The v1.0.x adapter constructs a PyVRP `Model` directly with `add_location`,
+`add_depot`, `add_client`, `add_vehicle_type`, and legal directed `add_edge` calls.
+It does not currently serialize or read an intermediate VRPLIB file. Source node
+IDs are retained through an explicit client-index mapping. The independent LoopOps
+validator remains the final feasibility gate; the solver result alone is not proof
+of feasibility or optimality.
 
 ## Source links
 

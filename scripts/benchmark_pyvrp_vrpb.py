@@ -185,6 +185,8 @@ def main() -> int:
                 }
             )
             if bks_value is not None:
+                if bks_value <= 0:
+                    raise ValueError("numeric BKS must be greater than zero")
                 row["gap_vs_bks_pct"] = round(
                     (result.validation.total_distance / bks_value - 1) * 100,
                     4,
@@ -199,6 +201,7 @@ def main() -> int:
                 f"BKS={bks_value if bks_value is not None else 'N/A'}"
             )
         except Exception as exc:  # Keep the batch moving; record each failure.
+            row["status"] = "ERROR"
             row["error"] = f"{type(exc).__name__}: {exc}"
             line = f"[{number:02d}/33] {name:<12} ERROR: {row['error']}"
         rows.append(row)

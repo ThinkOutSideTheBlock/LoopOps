@@ -112,6 +112,7 @@ class ExperimentResult:
     cost_rates: LifecycleCostRates
     replications: tuple[ReplicationResult, ...]
     summaries: tuple[ScenarioSummary, ...]
+    route_distance: float = 0.0
 
 
 def default_capacity_scenarios(config: SimulationConfig) -> tuple[ScenarioSpec, ...]:
@@ -152,6 +153,7 @@ def run_scenario_experiment(
     replications: int = 10,
     base_seed: int | None = None,
     cost_rates: LifecycleCostRates | None = None,
+    route_distance: float = 0.0,
 ) -> ExperimentResult:
     if (
         isinstance(replications, bool)
@@ -171,6 +173,14 @@ def run_scenario_experiment(
     if isinstance(seed_origin, bool) or not isinstance(seed_origin, int):
         raise ScenarioError("base_seed must be an integer")
     rates = cost_rates or LifecycleCostRates()
+    if (
+        isinstance(route_distance, bool)
+        or not isinstance(route_distance, (int, float))
+        or not math.isfinite(route_distance)
+        or route_distance < 0
+    ):
+        raise ScenarioError("route_distance must be finite and non-negative")
+    route_distance = float(route_distance)
     run_records: list[ReplicationResult] = []
 
     for scenario in scenarios:
@@ -185,7 +195,9 @@ def run_scenario_experiment(
             )
             with LifecycleLedger() as ledger:
                 result = LifecycleSimulator(config, ledger).run()
-            cost = evaluate_lifecycle_cost(result, rates)
+            cost = evaluate_lifecycle_cost(
+                result, rates, route_distance=route_distance
+            )
             run_records.append(
                 ReplicationResult(
                     scenario_id=scenario.scenario_id,
@@ -254,6 +266,7 @@ def run_scenario_experiment(
         base_config=base_config,
         scenarios=tuple(scenarios),
         cost_rates=rates,
+        route_distance=route_distance,
         replications=tuple(run_records),
         summaries=tuple(summaries),
     )
@@ -274,12 +287,56 @@ def write_experiment_reports(
     return summary_path, replication_path, manifest_path
 
 
+_T95_CRITICAL_BY_DF = (
+    0.0,
+    12.706204736,
+    4.302652730,
+    3.182446305,
+    2.776445105,
+    2.570581836,
+    2.446911851,
+    2.364624252,
+    2.306004135,
+    2.262157163,
+    2.228138852,
+    2.200985160,
+    2.178812830,
+    2.160368656,
+    2.144786688,
+    2.131449546,
+    2.119905299,
+    2.109815578,
+    2.100922040,
+    2.093024054,
+    2.085963447,
+    2.079613845,
+    2.073873068,
+    2.068657610,
+    2.063898562,
+    2.059538553,
+    2.055529439,
+    2.051830516,
+    2.048407142,
+    2.045229642,
+    2.042272456,
+)
+
+
+def _student_t_critical_95(degrees_of_freedom: int) -> float:
+    if degrees_of_freedom < 1:
+        raise ValueError("degrees_of_freedom must be positive")
+    if degrees_of_freedom < len(_T95_CRITICAL_BY_DF):
+        return _T95_CRITICAL_BY_DF[degrees_of_freedom]
+    return _T95_CRITICAL_BY_DF[-1]
+
+
 def _summarize(
     scenario: ScenarioSpec, rows: Sequence[ReplicationResult]
 ) -> ScenarioSummary:
     throughput = [row.throughput_per_100_hours for row in rows]
     mean_throughput = statistics.fmean(throughput)
     standard_error = statistics.stdev(throughput) / math.sqrt(len(throughput))
+    critical_value = _student_t_critical_95(len(throughput) - 1)
     mean_completed_cycles = statistics.fmean(row.completed_cycles for row in rows)
     mean_total_cost = statistics.fmean(row.total_cost for row in rows)
     total_completed_cycles = sum(row.completed_cycles for row in rows)
@@ -295,8 +352,10 @@ def _summarize(
         mean_completed_cycles=mean_completed_cycles,
         completed_cycles_sd=statistics.pstdev(row.completed_cycles for row in rows),
         mean_throughput_per_100_hours=mean_throughput,
-        throughput_ci95_low=max(0.0, mean_throughput - 1.96 * standard_error),
-        throughput_ci95_high=mean_throughput + 1.96 * standard_error,
+        throughput_ci95_low=max(
+            0.0, mean_throughput - critical_value * standard_error
+        ),
+        throughput_ci95_high=mean_throughput + critical_value * standard_error,
         mean_cycle_time_hours=statistics.fmean(
             row.mean_cycle_time_hours for row in rows
         ),
@@ -352,6 +411,7 @@ def _experiment_manifest(result: ExperimentResult) -> dict[str, object]:
         "base_config": config,
         "cost_unit": result.cost_rates.cost_unit,
         "cost_rates": result.cost_rates.as_mapping(),
+        "route_distance": result.route_distance,
         "scenarios": [
             {
                 "scenario_id": scenario.scenario_id,
@@ -369,10 +429,19 @@ def _experiment_manifest(result: ExperimentResult) -> dict[str, object]:
             for row in result.replications
         ],
         "statistical_interval": {
-            "method": "normal approximation",
+            "method": "two-sided Student t interval",
             "confidence_level": 0.95,
             "standard_deviation": "sample standard deviation (n - 1 denominator)",
+            "critical_value_note": (
+                "For degrees of freedom above 30, the df=30 critical value is "
+                "used as a conservative upper bound."
+            ),
         },
+        "random_stream_note": (
+            "The same seed is assigned to matching replication numbers across "
+            "scenarios, but event paths can consume random draws differently; "
+            "this is not guaranteed common-random-number pairing."
+        ),
     }
 
 

@@ -58,7 +58,7 @@ python -m loopops simulate-lifecycle \
   --output reports/generated/lifecycle-run.json
 ```
 
-The SQLite ledger is append-only. Current package states are reconstructed from recorded events.
+Package events are append-only during normal application operation: SQLite triggers reject ordinary UPDATE/DELETE statements. This is not WORM storage or tamper-proof evidence; a database owner can alter the schema/triggers or insert rows directly. Current package states are reconstructed from recorded events, and event timestamps cannot move backwards within one package history.
 
 ### Compare capacity scenarios
 
@@ -73,10 +73,12 @@ python -m loopops compare-scenarios \
   --repair-cost 4.0 \
   --cleaning-cost 2.0 \
   --queue-wait-cost-per-hour 0.25 \
+  --routing-cost-per-distance-unit 0.25 \
+  --route-distance 40 \
   --output-prefix reports/generated/capacity-study
 ```
 
-This produces an aggregate summary CSV, a replication-level CSV, and a JSON manifest containing the base configuration, scenario overrides, cost rates, seed schedule, and interval method. The default experiment compares the baseline against one additional server at inspection, repair, cleaning, and all stations. Cost rates default to zero. Supply `--cost-unit` and rate values in one common unit before interpreting cost results; the chosen unit is stored in the experiment manifest. The reported throughput interval is a normal-approximation 95% interval based on the sample standard deviation and requires at least two replications; it is descriptive, not a guarantee of statistical coverage.
+This produces an aggregate summary CSV, a replication-level CSV, and a JSON manifest containing the base configuration, scenario overrides, cost rates, seed schedule, and interval method. The default experiment compares the baseline against one additional server at inspection, repair, cleaning, and all stations. Cost rates default to zero. Supply `--cost-unit` and rate values in one common unit before interpreting cost results; the chosen unit is stored in the experiment manifest. The reported throughput interval uses a two-sided Student-t critical value and the sample standard deviation; for more than 30 degrees of freedom, the df=30 critical value is used as a conservative bound. At least two replications are required. The same seed is assigned to matching replication numbers across scenarios, but changed event paths may consume random draws differently, so this is not guaranteed common-random-number pairing. The interval remains descriptive and does not replace a power or model-adequacy analysis.
 
 ## Python API
 
@@ -99,7 +101,7 @@ cost = evaluate_lifecycle_cost(result, LifecycleCostRates())
 print(projection.matched, cost.total)
 ```
 
-Repair-material reconciliation is explicit and requires a configured item balance and `RepairMaterialRule`; it records consumption after a lifecycle run and does not constrain the repair scheduler during that run.
+Repair-material reconciliation is explicit and requires a configured item balance and `RepairMaterialRule`; it records consumption after a lifecycle run and does not constrain the repair scheduler during that run. Replaying a rule with the same source event IDs but changed quantities or metadata is rejected rather than silently skipped.
 
 ## Architecture
 

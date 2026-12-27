@@ -16,7 +16,10 @@ Loss probability is applied when a package return event is processed. Retirement
 
 ## Inventory
 
-Inventory movement quantities are integer units. Each item/location balance is the sum of its event deltas and cannot become negative. Transfers are a pair of source/destination movements committed atomically. Source-event IDs are unique idempotency keys.
+Lifecycle event metadata and inventory event metadata are recursively frozen after construction. SQLite UPDATE/DELETE triggers provide ordinary application-level append-only protection, not WORM/tamper-proof guarantees against a database owner.
+
+
+Inventory movement quantities are integer units. Each item/location balance is the sum of its event deltas and cannot become negative. Transfers are a pair of source/destination movements committed atomically. Source-event IDs are unique idempotency keys. Lifecycle event timestamps are required to be non-decreasing within each package; the event sequence remains the authoritative order. SQLite UPDATE/DELETE triggers provide ordinary application-level append-only protection, not WORM/tamper-proof guarantees against a database owner.
 
 ## Replenishment
 
@@ -32,4 +35,4 @@ Mean cycle time is calculated over cycles completed within the simulation horizo
 
 A feasible route is independently checked by LoopOps, but heuristic solver output is not proof of optimality. The recorded VRPB benchmark is a routing component benchmark, not an end-to-end reusable-packaging field trial. Synthetic lifecycle results are not forecasts until model inputs are calibrated and validated.
 
-Scenario cost per completed cycle is aggregated as total cost across all replications divided by total completed cycles. It is not the unweighted average of per-replication ratios; replications with zero completed cycles therefore remain represented in total cost and cycle counts.
+Scenario cost per completed cycle is aggregated as total cost across all replications divided by total completed cycles. It is not the unweighted average of per-replication ratios; replications with zero completed cycles therefore remain represented in total cost and cycle counts. Throughput intervals use Student-t critical values; replication counts above 31 use the df=30 critical value as a conservative bound. Matching seed numbers across scenarios do not guarantee common random numbers because altered event paths may consume draws differently.

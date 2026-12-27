@@ -19,6 +19,7 @@ class AssetStockReconciliation:
     projected_available_packages: int
     inventory_on_hand: int
     matched: bool
+    scoped_inventory_on_hand: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,8 +90,12 @@ def reconcile_lifecycle_asset_stock(
     """Rebuild available package stock from package lifecycle history.
 
     Registration adds one unit, checkout removes one, and completion of
-    cleaning returns one. Lost and retired units remain outside available stock.
-    Source event IDs make the projection safe to replay.
+    cleaning returns one. Retirement directly from AVAILABLE removes one unit;
+    retirement from any later state adds no second issue because checkout already
+    removed the asset. Source event IDs make replay idempotent.
+    ``inventory_on_hand`` is the full item/location balance; the comparison uses
+    ``scoped_inventory_on_hand`` for the requested package cohort. Package-level
+    movements must carry their ``package_id`` in metadata to belong to that cohort.
     """
     if not package_ids:
         raise ValueError("package_ids must not be empty")
@@ -106,6 +111,12 @@ def reconcile_lifecycle_asset_stock(
         elif event.event_type == "cleaning_completed":
             movement_type = MovementType.RECEIPT
             quantity_delta = 1
+        elif (
+            event.event_type == "retired"
+            and event.from_state is PackageState.AVAILABLE
+        ):
+            movement_type = MovementType.ISSUE
+            quantity_delta = -1
         else:
             continue
         movements.append(
@@ -137,13 +148,20 @@ def reconcile_lifecycle_asset_stock(
         for package_id in package_ids
     )
     balance = inventory_ledger.get_balance(item_id, location_id)
+    package_scope = set(package_ids)
+    scoped_balance = sum(
+        event.quantity_delta
+        for event in inventory_ledger.list_events(item_id, location_id)
+        if event.metadata.get("package_id") in package_scope
+    )
     return AssetStockReconciliation(
         package_count=len(package_ids),
         lifecycle_event_count=len(events),
         inventory_movements_created=created,
         projected_available_packages=projected_available,
         inventory_on_hand=balance.on_hand,
-        matched=projected_available == balance.on_hand,
+        scoped_inventory_on_hand=scoped_balance,
+        matched=projected_available == scoped_balance,
     )
 
 
@@ -162,10 +180,28 @@ def consume_repair_materials(
     events = _events_for_packages(lifecycle_ledger, package_ids)
     repair_events = [event for event in events if event.event_type == "sent_to_repair"]
     pending: list[LifecycleEvent] = []
+    movements: list[InventoryMovement] = []
     for event in repair_events:
         source_id = f"{event.event_id}:repair:{rule.item_id}"
         if inventory_ledger.get_event_by_source_id(source_id) is None:
             pending.append(event)
+        movements.append(
+            InventoryMovement(
+                item_id=rule.item_id,
+                location_id=rule.location_id,
+                quantity_delta=-rule.quantity_per_repair,
+                movement_type=MovementType.ISSUE,
+                actor=rule.actor,
+                occurred_at=event.occurred_at,
+                reference_id=event.event_id,
+                source_event_id=source_id,
+                metadata={
+                    "package_id": event.package_id,
+                    "lifecycle_event_id": event.event_id,
+                    "lifecycle_event_type": event.event_type,
+                },
+            )
+        )
 
     required = len(pending) * rule.quantity_per_repair
     current = inventory_ledger.get_balance(rule.item_id, rule.location_id).on_hand
@@ -175,26 +211,7 @@ def consume_repair_materials(
             f"on hand is {current}"
         )
 
-    inventory_ledger.post_movements(
-        [
-            InventoryMovement(
-                item_id=rule.item_id,
-                location_id=rule.location_id,
-                quantity_delta=-rule.quantity_per_repair,
-                movement_type=MovementType.ISSUE,
-                actor=rule.actor,
-                occurred_at=event.occurred_at,
-                reference_id=event.event_id,
-                source_event_id=f"{event.event_id}:repair:{rule.item_id}",
-                metadata={
-                    "package_id": event.package_id,
-                    "lifecycle_event_id": event.event_id,
-                    "lifecycle_event_type": event.event_type,
-                },
-            )
-            for event in pending
-        ]
-    )
+    inventory_ledger.post_movements(movements)
 
     remaining = inventory_ledger.get_balance(rule.item_id, rule.location_id).on_hand
     return RepairMaterialConsumption(

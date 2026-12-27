@@ -9,10 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import os
 import shutil
 import stat
 import tempfile
+import unicodedata
 import zipfile
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -41,67 +45,237 @@ def _sha256_file(path: Path) -> str:
 
 
 def _safe_member_path(member_name: str) -> PurePosixPath:
-    """Validate a ZIP member path before writing it beneath the extraction root."""
+    """Validate and normalize a ZIP member path before extraction."""
+    if not isinstance(member_name, str) or not member_name or "\x00" in member_name:
+        raise DryadAcquisitionError("Unsafe empty or NUL-containing ZIP member path")
     if "\\" in member_name:
         raise DryadAcquisitionError(f"Unsafe ZIP path (backslash): {member_name!r}")
 
     member_path = PurePosixPath(member_name)
     if member_path.is_absolute() or not member_path.parts:
         raise DryadAcquisitionError(f"Unsafe absolute/empty ZIP path: {member_name!r}")
+    raw_parts = member_name.split("/")
+    if any(part in {"", "."} for part in raw_parts[:-1]) or raw_parts[-1] == ".":
+        raise DryadAcquisitionError(f"Unsafe ZIP path component: {member_name!r}")
     if any(part in {"..", ""} for part in member_path.parts):
         raise DryadAcquisitionError(f"Unsafe ZIP path traversal: {member_name!r}")
-    if member_path.parts and ":" in member_path.parts[0]:
-        raise DryadAcquisitionError(f"Unsafe drive-qualified ZIP path: {member_name!r}")
-
+    if len(member_name.encode("utf-8")) > 4096 or len(member_path.parts) > 64:
+        raise DryadAcquisitionError(
+            f"ZIP member path is too long or deeply nested: {member_name!r}"
+        )
+    if any(":" in part for part in member_path.parts):
+        raise DryadAcquisitionError(
+            f"Unsafe drive-qualified/alternate-stream ZIP path: {member_name!r}"
+        )
+    reserved_windows_names = {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{number}" for number in range(1, 10)),
+        *(f"LPT{number}" for number in range(1, 10)),
+    }
+    for component in member_path.parts:
+        if component.endswith((".", " ")):
+            raise DryadAcquisitionError(
+                f"Unsafe trailing-dot/space ZIP component: {member_name!r}"
+            )
+        if component.split(".", 1)[0].upper() in reserved_windows_names:
+            raise DryadAcquisitionError(
+                f"Reserved device name in ZIP path: {member_name!r}"
+            )
     return member_path
 
 
-def safe_extract_zip(archive_path: Path, destination: Path) -> list[Path]:
-    """Extract a ZIP after validating all members; return extracted file paths."""
-    destination.mkdir(parents=True, exist_ok=True)
-    extracted_files: list[Path] = []
+def safe_extract_zip(
+    archive_path: Path,
+    destination: Path,
+    *,
+    max_members: int = 100_000,
+    max_total_uncompressed_bytes: int = 2 * 1024**3,
+    max_member_bytes: int = 1024**3,
+    max_compression_ratio: float = 1_000.0,
+) -> list[Path]:
+    """Safely and atomically extract a bounded ZIP archive.
 
+    Existing non-empty destinations are never overwritten. The extraction is
+    staged in a fresh sibling directory, so malformed data or CRC failures do
+    not publish a partial tree.
+    """
+    for name, value in (
+        ("max_members", max_members),
+        ("max_total_uncompressed_bytes", max_total_uncompressed_bytes),
+        ("max_member_bytes", max_member_bytes),
+    ):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer")
+    if (
+        isinstance(max_compression_ratio, bool)
+        or not isinstance(max_compression_ratio, (int, float))
+        or not math.isfinite(max_compression_ratio)
+        or max_compression_ratio < 1
+    ):
+        raise ValueError("max_compression_ratio must be finite and at least one")
+
+    archive_file = Path(archive_path).expanduser()
+    requested_destination = Path(destination).expanduser()
+    if archive_file.is_symlink() or not archive_file.is_file():
+        raise DryadAcquisitionError(f"Source ZIP is missing or unsafe: {archive_file}")
+    if requested_destination.is_symlink():
+        raise DryadAcquisitionError(
+            f"Extraction destination must not be a symlink: {requested_destination}"
+        )
+
+    requested_destination.parent.mkdir(parents=True, exist_ok=True)
+    parent = requested_destination.parent.resolve()
+    final_destination = parent / requested_destination.name
+    if final_destination.exists():
+        if (
+            final_destination.is_symlink()
+            or not final_destination.is_dir()
+            or any(final_destination.iterdir())
+        ):
+            raise DryadAcquisitionError(
+                f"Extraction destination already exists and is not empty: "
+                f"{final_destination}"
+            )
+
+    staging = Path(
+        tempfile.mkdtemp(prefix=".loopops-zip-stage-", dir=parent)
+    )
+    extracted_relative: list[PurePosixPath] = []
     try:
-        with zipfile.ZipFile(archive_path) as archive:
-            members = archive.infolist()
-            validated: list[tuple[zipfile.ZipInfo, PurePosixPath]] = []
-
-            for info in members:
-                relative_path = _safe_member_path(info.filename)
-                mode = info.external_attr >> 16
-
-                if stat.S_ISLNK(mode):
+        try:
+            with zipfile.ZipFile(archive_file) as archive:
+                members = archive.infolist()
+                if len(members) > max_members:
                     raise DryadAcquisitionError(
-                        "Symbolic links are not allowed in source ZIPs: "
-                        f"{info.filename!r}"
+                        f"ZIP contains {len(members)} members; limit is {max_members}"
                     )
 
-                validated.append((info, relative_path))
+                validated: list[tuple[zipfile.ZipInfo, PurePosixPath, bool]] = []
+                normalized_names: dict[str, bool] = {}
+                declared_total = 0
 
-            # Validate every member before writing any file, avoiding partial
-            # extraction if a later archive entry contains an unsafe path.
-            for info, relative_path in validated:
-                target = destination.joinpath(*relative_path.parts)
+                for info in members:
+                    relative_path = _safe_member_path(info.filename)
+                    is_directory = info.is_dir()
+                    mode = info.external_attr >> 16
+                    file_type = stat.S_IFMT(mode)
+                    if stat.S_ISLNK(mode):
+                        raise DryadAcquisitionError(
+                            "Symbolic links are not allowed in source ZIPs: "
+                            f"{info.filename!r}"
+                        )
+                    if file_type not in (0, stat.S_IFREG, stat.S_IFDIR):
+                        raise DryadAcquisitionError(
+                            f"Special ZIP entries are not allowed: {info.filename!r}"
+                        )
+                    if is_directory and info.file_size != 0:
+                        raise DryadAcquisitionError(
+                            f"ZIP directory entry contains data: {info.filename!r}"
+                        )
+                    if not is_directory:
+                        if info.file_size < 0 or info.file_size > max_member_bytes:
+                            raise DryadAcquisitionError(
+                                f"ZIP member exceeds uncompressed size limit: "
+                                f"{info.filename!r}"
+                            )
+                        declared_total += info.file_size
+                        if declared_total > max_total_uncompressed_bytes:
+                            raise DryadAcquisitionError(
+                                "ZIP exceeds total uncompressed size limit"
+                            )
+                        ratio = (
+                            float("inf")
+                            if info.compress_size == 0 and info.file_size > 0
+                            else info.file_size / max(1, info.compress_size)
+                        )
+                        if ratio > max_compression_ratio:
+                            raise DryadAcquisitionError(
+                                f"ZIP member compression ratio exceeds limit: "
+                                f"{info.filename!r}"
+                            )
 
-                if info.is_dir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
+                    normalized = unicodedata.normalize(
+                        "NFC", relative_path.as_posix().rstrip("/")
+                    ).casefold()
+                    if normalized in normalized_names:
+                        raise DryadAcquisitionError(
+                            f"Duplicate or case-colliding ZIP path: {info.filename!r}"
+                        )
+                    normalized_names[normalized] = is_directory
+                    validated.append((info, relative_path, is_directory))
 
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with (
-                    archive.open(info, "r") as source,
-                    target.open("wb") as sink,
-                ):
-                    shutil.copyfileobj(source, sink)
+                # Reject file/directory prefix conflicts in O(total path components),
+                # before writing anything. This avoids quadratic work for large ZIPs.
+                normalized_prefixes: set[str] = set()
+                for normalized in normalized_names:
+                    parts = normalized.split("/")
+                    normalized_prefixes.update(
+                        "/".join(parts[:index])
+                        for index in range(1, len(parts))
+                    )
+                for prefix in normalized_prefixes:
+                    if prefix in normalized_names and not normalized_names[prefix]:
+                        raise DryadAcquisitionError(
+                            "ZIP file path is also used as a parent directory: "
+                            f"{prefix!r}"
+                        )
 
-                extracted_files.append(target)
+                actual_total = 0
+                for info, relative_path, is_directory in validated:
+                    target = staging.joinpath(*relative_path.parts)
+                    if is_directory:
+                        target.mkdir(parents=True, exist_ok=True)
+                        continue
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    written = 0
+                    with archive.open(info, "r") as source, target.open("xb") as sink:
+                        while True:
+                            chunk = source.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            actual_total += len(chunk)
+                            if written > max_member_bytes:
+                                raise DryadAcquisitionError(
+                                    f"ZIP member exceeded size limit while extracting: "
+                                    f"{info.filename!r}"
+                                )
+                            if actual_total > max_total_uncompressed_bytes:
+                                raise DryadAcquisitionError(
+                                    "ZIP exceeded total size limit while extracting"
+                                )
+                            sink.write(chunk)
+                    if written != info.file_size:
+                        raise DryadAcquisitionError(
+                            f"ZIP member size mismatch: {info.filename!r}"
+                        )
+                    extracted_relative.append(relative_path)
+        except DryadAcquisitionError:
+            raise
+        except (zipfile.BadZipFile, RuntimeError, EOFError, OSError, zlib.error) as exc:
+            raise DryadAcquisitionError(
+                f"Could not safely extract ZIP {archive_file}: {exc}"
+            ) from exc
 
-    except zipfile.BadZipFile as exc:
-        raise DryadAcquisitionError(
-            f"Downloaded file is not a valid ZIP: {archive_path}"
-        ) from exc
+        # Replace an existing empty directory only after every member passed CRC.
+        if final_destination.exists():
+            final_destination.rmdir()
+        if final_destination.exists() or final_destination.is_symlink():
+            raise DryadAcquisitionError(
+                "Extraction destination appeared during extraction: "
+                f"{final_destination}"
+            )
+        os.replace(staging, final_destination)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
 
-    return sorted(extracted_files)
+    return sorted(
+        final_destination.joinpath(*path.parts) for path in extracted_relative
+    )
 
 
 @dataclass(frozen=True, slots=True)

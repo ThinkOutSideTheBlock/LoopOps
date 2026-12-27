@@ -46,6 +46,7 @@ jobs:
           python -m loopops compare-scenarios \
             --packages 8 --horizon-hours 24 --replications 2 --seed 7 \
             --inspection-cost 1.0 --repair-cost 2.0 \
+            --routing-cost-per-distance-unit 0.25 --route-distance 40 \
             --output-prefix "$RUNNER_TEMP/capacity"
           test -s "$RUNNER_TEMP/capacity-manifest.json"
       - name: Build wheel
@@ -56,7 +57,7 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile
 
-          wheels = list(Path("dist").glob("loopops-1.0.0-*.whl"))
+          wheels = list(Path("dist").glob("loopops-1.0.1-*.whl"))
           assert len(wheels) == 1, wheels
           with ZipFile(wheels[0]) as wheel:
               names = set(wheel.namelist())
@@ -69,7 +70,7 @@ jobs:
           assert required <= names, required - names
           print(wheels[0])
           PY
-          python -m pip install --no-deps --target "$RUNNER_TEMP/wheel-install" dist/loopops-1.0.0-*.whl
+          python -m pip install --no-deps --target "$RUNNER_TEMP/wheel-install" dist/loopops-1.0.1-*.whl
           cd "$RUNNER_TEMP"
           PYTHONPATH="$RUNNER_TEMP/wheel-install" python -m loopops --help
           PYTHONPATH="$RUNNER_TEMP/wheel-install" python - <<'PY'

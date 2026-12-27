@@ -175,3 +175,42 @@ def test_invalid_event_query_cursor_is_rejected() -> None:
         ledger.register_package("crate-010", actor="system")
         with pytest.raises(ValueError, match="must not be negative"):
             ledger.list_events("crate-010", after_sequence=-1)
+
+def test_lifecycle_rejects_backdated_event_without_partial_write() -> None:
+    first = datetime(2026, 1, 2, 10, 0, tzinfo=UTC)
+    second = first + timedelta(hours=1)
+    backdated = first + timedelta(minutes=30)
+    with LifecycleLedger() as ledger:
+        ledger.register_package("crate-time", actor="system", occurred_at=first)
+        ledger.transition(
+            "crate-time",
+            LifecycleAction.CHECK_OUT,
+            actor="warehouse",
+            occurred_at=second,
+        )
+        with pytest.raises(ValueError, match="not be earlier"):
+            ledger.transition(
+                "crate-time",
+                LifecycleAction.RETURN,
+                actor="customer",
+                occurred_at=backdated,
+            )
+        assert len(ledger.list_events("crate-time")) == 2
+        assert ledger.get_state("crate-time") is PackageState.IN_USE
+
+
+def test_lifecycle_metadata_is_recursively_immutable() -> None:
+    with LifecycleLedger() as ledger:
+        event = ledger.register_package(
+            "crate-deep-metadata",
+            actor="system",
+            metadata={"nested": {"items": [1, {"label": "original"}]}},
+        )
+        nested = event.metadata["nested"]
+        assert nested["items"][1]["label"] == "original"  # type: ignore[index]
+        with pytest.raises(TypeError):
+            nested["flag"] = True  # type: ignore[index]
+        with pytest.raises(TypeError):
+            nested["items"][1]["label"] = "changed"  # type: ignore[index]
+        with pytest.raises(AttributeError):
+            nested["items"].append(2)  # type: ignore[attr-defined]

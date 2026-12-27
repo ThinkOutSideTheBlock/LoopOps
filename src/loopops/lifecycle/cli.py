@@ -61,6 +61,12 @@ def add_lifecycle_subcommands(
         help="label for all supplied cost rates, for example EUR or USD",
     )
     compare.add_argument(
+        "--route-distance",
+        type=float,
+        default=0.0,
+        help="total routing distance to price with the routing cost rate",
+    )
+    compare.add_argument(
         "--output-prefix",
         type=Path,
         default=Path("reports/generated/lifecycle-capacity"),
@@ -76,6 +82,7 @@ def add_lifecycle_subcommands(
         ("inspection-server-hour-cost", 0.0),
         ("repair-server-hour-cost", 0.0),
         ("cleaning-server-hour-cost", 0.0),
+        ("routing-cost-per-distance-unit", 0.0),
     ):
         compare.add_argument(f"--{option}", type=float, default=default)
 
@@ -122,6 +129,9 @@ def run_lifecycle_command(args: argparse.Namespace) -> int:
                 inspection_server_hour_cost=args.inspection_server_hour_cost,
                 repair_server_hour_cost=args.repair_server_hour_cost,
                 cleaning_server_hour_cost=args.cleaning_server_hour_cost,
+                routing_cost_per_distance_unit=(
+                    args.routing_cost_per_distance_unit
+                ),
                 cost_unit=args.cost_unit,
             )
             experiment_result = run_scenario_experiment(
@@ -129,6 +139,7 @@ def run_lifecycle_command(args: argparse.Namespace) -> int:
                 default_capacity_scenarios(config),
                 replications=args.replications,
                 cost_rates=rates,
+                route_distance=args.route_distance,
             )
             summary_path, replication_path, manifest_path = write_experiment_reports(
                 experiment_result, args.output_prefix

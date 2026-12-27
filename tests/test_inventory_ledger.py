@@ -233,3 +233,19 @@ def test_inventory_movement_sign_is_enforced_by_database_trigger() -> None:
                 ),
             )
         assert ledger.get_balance("crate", "depot").on_hand == 0
+
+def test_inventory_event_metadata_is_recursively_immutable() -> None:
+    with InventoryLedger() as ledger:
+        event = ledger.receive(
+            "crate",
+            "depot",
+            1,
+            actor="operator",
+            metadata={"nested": {"items": ["original"]}},
+        )
+        nested = event.metadata["nested"]
+        assert nested["items"][0] == "original"  # type: ignore[index]
+        with pytest.raises(TypeError):
+            nested["items"][0] = "changed"  # type: ignore[index]
+        with pytest.raises(AttributeError):
+            nested["items"].append("extra")  # type: ignore[attr-defined]

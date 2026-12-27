@@ -12,6 +12,7 @@ from threading import RLock
 from types import TracebackType
 from uuid import uuid4
 
+from loopops._immutable import thaw_mapping
 from loopops.lifecycle.models import LifecycleEvent, PackageSnapshot, PackageState
 from loopops.lifecycle.state_machine import LifecycleAction, resolve_transition
 
@@ -224,13 +225,16 @@ class LifecycleLedger:
         self._validate_text(actor, "actor")
         metadata_json = self._encode_metadata(metadata)
         timestamp = occurred_at if occurred_at is not None else datetime.now(UTC)
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise ValueError("occurred_at must be timezone-aware")
+        timestamp = timestamp.astimezone(UTC)
 
         with self._lock:
             self._ensure_open()
             with self._write_transaction():
                 row = self._connection.execute(
                     """
-                    SELECT sequence, to_state FROM lifecycle_events
+                    SELECT sequence, to_state, occurred_at FROM lifecycle_events
                     WHERE package_id = ?
                     ORDER BY sequence DESC
                     LIMIT 1
@@ -251,6 +255,14 @@ class LifecycleLedger:
                     if row is None:
                         raise PackageNotFoundError(
                             f"package {package_id!r} is not registered"
+                        )
+                    previous_timestamp = datetime.fromisoformat(
+                        str(row["occurred_at"])
+                    )
+                    if timestamp < previous_timestamp:
+                        raise ValueError(
+                            "occurred_at must not be earlier than the previous "
+                            "event for this package"
                         )
                     sequence = int(row["sequence"]) + 1
                     from_state = PackageState(str(row["to_state"]))
@@ -317,7 +329,7 @@ class LifecycleLedger:
 
     @staticmethod
     def _encode_metadata(metadata: Mapping[str, object] | None) -> str:
-        payload = dict(metadata) if metadata is not None else {}
+        payload = thaw_mapping(metadata or {})
         if any(not isinstance(key, str) for key in payload):
             raise ValueError("metadata keys must be strings")
         try:

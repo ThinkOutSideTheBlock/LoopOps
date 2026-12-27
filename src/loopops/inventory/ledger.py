@@ -13,6 +13,7 @@ from types import TracebackType
 from typing import cast
 from uuid import uuid4
 
+from loopops._immutable import thaw_mapping
 from loopops.inventory.models import (
     InventoryBalance,
     InventoryEvent,
@@ -603,7 +604,7 @@ class InventoryLedger:
 
     @staticmethod
     def _encode_metadata(metadata: Mapping[str, object] | None) -> str:
-        value = dict(metadata or {})
+        value = thaw_mapping(metadata or {})
         if any(not isinstance(key, str) for key in value):
             raise ValueError("metadata keys must be strings")
         try:

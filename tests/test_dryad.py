@@ -257,3 +257,47 @@ def test_extract_dryad_archives_rejects_unsafe_zip_without_publishing_output(
         extract_dryad_archives(input_dir, output_dir)
 
     assert not output_dir.exists()
+
+def test_safe_extract_zip_rejects_duplicate_normalized_paths(tmp_path: Path) -> None:
+    archive_path = tmp_path / "duplicate.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("folder/file.txt", "first")
+        archive.writestr("folder/file.txt", "second")
+    destination = tmp_path / "out"
+    with pytest.raises(DryadAcquisitionError, match="Duplicate"):
+        safe_extract_zip(archive_path, destination)
+    assert not destination.exists()
+
+
+def test_safe_extract_rejects_file_dir_prefix_collision(tmp_path: Path) -> None:
+    archive_path = tmp_path / "prefix-collision.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("a", "file")
+        archive.writestr("a/b.txt", "child")
+    destination = tmp_path / "out"
+    with pytest.raises(DryadAcquisitionError, match="parent directory|child path"):
+        safe_extract_zip(archive_path, destination)
+    assert not destination.exists()
+
+
+def test_safe_extract_zip_enforces_uncompressed_size_limit(tmp_path: Path) -> None:
+    archive_path = tmp_path / "too-large.zip"
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr("large.txt", "0123456789")
+    destination = tmp_path / "out"
+    with pytest.raises(DryadAcquisitionError, match="size limit"):
+        safe_extract_zip(archive_path, destination, max_member_bytes=4)
+    assert not destination.exists()
+
+
+def test_safe_extract_zip_rejects_symlink_destination(tmp_path: Path) -> None:
+    archive_path = tmp_path / "safe.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("safe.txt", "safe")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    destination = tmp_path / "out-link"
+    destination.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(DryadAcquisitionError, match="must not be a symlink"):
+        safe_extract_zip(archive_path, destination)
+    assert list(outside.iterdir()) == []

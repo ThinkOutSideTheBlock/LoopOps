@@ -10,11 +10,11 @@ The command writes lifecycle events to a SQLite file. Use a unique `--run-id` fo
 
 Use `InventoryLedger.receive`, `issue`, `adjust`, and `transfer` to record movements. Negative stock is rejected. Supply `source_event_id` when replayable integration or idempotency is required. Transfers write both sides in one database transaction.
 
-The inventory ledger has no mutable balance table. `get_balance` projects the on-hand quantity from events. This prioritizes auditability and a simple consistency model over high-volume analytical query performance.
+The inventory ledger has no mutable balance table. `get_balance` projects the on-hand quantity from events. SQLite triggers reject ordinary UPDATE/DELETE statements, but this is application-level append-only behavior, not WORM or tamper-proof storage: a database owner can modify the schema/triggers or write rows directly. This prioritizes auditability and a simple consistency model over high-volume analytical query performance.
 
 ## Lifecycle and inventory reconciliation
 
-After a lifecycle run, pass its package IDs to `reconcile_lifecycle_asset_stock`. Registration creates one available asset, checkout issues one, and completion of cleaning receives one. Lost and retired units are already outside the available-asset balance and do not create an additional movement.
+After a lifecycle run, pass its package IDs to `reconcile_lifecycle_asset_stock`. Registration creates one available asset, checkout issues one, and completion of cleaning receives one. Retirement directly from AVAILABLE issues one; retirement after checkout does not issue a second time. `inventory_on_hand` reports the full item/location balance, while `scoped_inventory_on_hand` and `matched` refer only to movements tagged with one of the requested package IDs. Any package-level stock movement that should participate in this comparison must include its `package_id` in metadata.
 
 For repair materials, seed the relevant spare-part item/location balance, define a `RepairMaterialRule`, and call `consume_repair_materials`. The method preflights the aggregate requirement and posts all issues atomically. It is a post-run accounting projection, not a simulation constraint.
 
@@ -24,4 +24,4 @@ For repair materials, seed the relevant spare-part item/location balance, define
 
 ## Scenario experiments
 
-`compare-scenarios` compares a baseline with alternatives that add one server at each processing station. Every replication uses a derived integer seed and a unique run ID. Reports contain aggregate summaries, replication-level rows, and a JSON manifest with the base configuration, scenario overrides, cost rates, replication seeds, and interval method. Use more replications for decision-making; the included normal-approximation interval is descriptive.
+`compare-scenarios` compares a baseline with alternatives that add one server at each processing station. Every replication uses a derived integer seed and a unique run ID. Reports contain aggregate summaries, replication-level rows, and a JSON manifest with the base configuration, scenario overrides, cost rates, route distance, replication seeds, and interval method. Route cost is calculated as the supplied route distance times `routing_cost_per_distance_unit`; the scenario API and CLI expose both inputs. Throughput intervals use a Student-t critical value (with the df=30 value as a conservative bound above 30 degrees of freedom). Matching seed numbers across scenarios do not guarantee common-random-number pairing because event paths can consume random draws differently. Use more replications for decision-making; intervals are descriptive.
